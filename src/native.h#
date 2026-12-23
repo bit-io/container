@@ -1,0 +1,24 @@
+using: 2027
+
+;; C side of the runtime (see ctr_native.h): libseccomp, namespaces, PTY, locks.
+
+extern static [c, "seccomp"] is
+    include "ctr_native.h"
+
+    fn reset() = "ctrn_reset()"
+    fn arg(s: string) = "ctrn_arg(s)"
+    fn env(s: string) = "ctrn_env(s)"
+    fn rule(s: string) = "ctrn_rule(s)"
+    fn default_deny(v: bool) = "ctrn_set_default_deny(v)"
+    fn init(ready: string, setup: string, cwd: string, uid: int, gid: int, mask: int, privileged: bool, tty: bool) -> int = "ctrn_init(ready, setup, cwd, uid, gid, mask, privileged, tty)"
+    fn enter(pid: int, cgroups: string, cwd: string, uid: int, gid: int, mask: int, privileged: bool, tty: bool) -> int = "ctrn_enter(pid, cgroups, cwd, uid, gid, mask, privileged, tty)"
+    fn pty_start(cmd: string) -> int = "ctrn_pty_start(cmd)"
+    fn pty_relay() -> int = "ctrn_pty_relay()"
+    fn lock(path: string) -> int = "ctrn_lock(path)"
+    fn unlock(fd: int) = "ctrn_unlock(fd)"
+    fn start_time(pid: int) -> int = "ctrn_starttime(pid)"
+    fn self_exe() -> string = "ctrn_self()"
+    fn read_line() -> string = "ctrn_read_line()"
+    fn read_n(n: int) -> string = "ctrn_read_n(n)"
+    fn die(code: int) = "_exit((int)code)"
+end
