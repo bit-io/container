@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -45,7 +47,7 @@ fn sample_image(s: store::Store, dir: string, name: string) -> string is
     util::write_file(dir + "/root/etc/hello", "hello registry\n")
     util::write_file(dir + "/root/bin/tool", "#!/bin/sh\n")
     util::quiet("tar -czf " + util::sq(dir + "/root.tar.gz") + " -C " + util::sq(dir + "/root") + " .")
-    let mut c: image::ImageConfig = image::new_config()
+    let mut c: image::ImageConfig = image::new_config_impl()
     c.ic_cmd = ["/bin/tool"]
     c.ic_env = ["MODE=test"]
     return image::import_rootfs(s, dir + "/root.tar.gz", name, c)
@@ -56,12 +58,12 @@ fn registry_credentials_are_stored_and_found() is
     let dir: string = util::capture("mktemp -d")
     let s: store::Store = store::open(dir + "/store", dir + "/run", "vfs")
     same(registry::credentials(s, "example.test"), "", "none yet")
-    check(registry::login(s, "example.test", "alice", "s3cret"), "login")
+    check(registry::login_impl(s, "example.test", "alice", "s3cret"), "login")
     same(registry::credentials(s, "example.test"), "alice:s3cret", "found")
     same(registry::credentials(s, "other.test"), "", "other host unaffected")
-    check(registry::login(s, "other.test", "bob", "pw"), "second login keeps the first")
+    check(registry::login_impl(s, "other.test", "bob", "pw"), "second login keeps the first")
     same(registry::credentials(s, "example.test"), "alice:s3cret", "first still there")
-    check(registry::logout(s, "example.test"), "logout")
+    check(registry::logout_impl(s, "example.test"), "logout")
     same(registry::credentials(s, "example.test"), "", "removed")
     same(registry::credentials(s, "other.test"), "bob:pw", "other kept")
     same(util::capture("stat -c %a " + util::sq(dir + "/store/auth.json")), "600", "private file")
@@ -85,7 +87,7 @@ fn registry_push_then_pull_roundtrip_with_token_auth() is
     check(util::is_file(store::layers_dir(b) + "/" + chains[0] + "/diff/etc/hello"), "layer content arrived")
     same(image::config_of(b, got).ic_cmd[0], "/bin/tool", "config arrived")
     same(image::info(b, got).ii_digest, image::info(a, id).ii_digest, "manifest digest preserved")
-    check(image::exists(b, target), "named after the pulled reference")
+    check(image::exists_impl(b, target), "named after the pulled reference")
     stop_mock(port)
     util::rm_rf(dir)
 end
