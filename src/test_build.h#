@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -24,7 +26,7 @@ fn same_int(a: int, b: int, what: string) is
 end
 
 fn can_run() -> bool is
-    return util::is_root() && util::tool_exists("unshare") && util::tool_exists("pivot_root") && util::tool_exists("setpriv") && util::quiet("unshare --mount --uts --pid --fork true") == 0
+    return util::is_root() && util::tool_exists("unshare") && util::tool_exists("pivot_root") && util::quiet("unshare --mount --uts --pid --fork true") == 0
 end
 
 fn make_rootfs(dir: string) is
@@ -34,7 +36,7 @@ fn make_rootfs(dir: string) is
     util::mkdir_p(dir + "/tmp")
     util::mkdir_p(dir + "/etc")
     let tools: string = "sh echo cat ls mkdir touch rm env hostname id sleep true false pwd ln readlink cp grep head"
-    util::quiet("for b in " + tools + "; do p=$(which $b 2>/dev/null); [ -n \"$p\" ] || continue; cp --parents -L \"$p\" " + util::sq(dir) + "/; for l in $(ldd \"$p\" 2>/dev/null | grep -o '/[^ ]*'); do cp --parents -L \"$l\" " + util::sq(dir) + "/; done; done")
+    util::quiet("for b in " + tools + "; do p=$(PATH=/usr/bin:/bin which $b 2>/dev/null); [ -n \"$p\" ] || continue; cp --parents -L \"$p\" " + util::sq(dir) + "/; for l in $(ldd \"$p\" 2>/dev/null | grep -o '/[^ ]*'); do cp --parents -L \"$l\" " + util::sq(dir) + "/; done; done")
     if util::is_dir("/bin") && util::capture("readlink /bin") != "" is util::quiet("ln -s usr/bin " + util::sq(dir + "/bin")) end
     util::write_file(dir + "/etc/passwd", "root:x:0:0:root:/root:/bin/sh\n")
     util::write_file(dir + "/etc/group", "root:x:0:\n")
@@ -44,7 +46,7 @@ fn base_store(dir: string) -> store::Store is
     make_rootfs(dir + "/rootfs")
     util::quiet("tar -cf " + util::sq(dir + "/rootfs.tar") + " -C " + util::sq(dir + "/rootfs") + " .")
     let s: store::Store = store::open(dir + "/store", dir + "/run", "vfs")
-    image::import_rootfs(s, dir + "/rootfs.tar", "mini:1", image::new_config())
+    image::import_rootfs(s, dir + "/rootfs.tar", "mini:1", image::new_config_impl())
     return s
 end
 
@@ -92,7 +94,7 @@ fn build_from_scratch_with_copy_and_metadata() is
     util::write_file(dir + "/ctx/Containerfile", "FROM scratch\nARG VERSION=7\nENV APP_VERSION=$VERSION\nWORKDIR /srv\nCOPY app/ /srv/app/\nCOPY single.cfg /etc/single.cfg\nLABEL org.example.name=demo\nEXPOSE 8080 53/udp\nVOLUME /data\nUSER 1000:1000\nENTRYPOINT [\"/srv/app/run\"]\nCMD [\"--serve\"]\n")
     let id: string = build::build_image(s, dir + "/ctx", "", "demo:1", [], "none")
     check(string_len(id) == 64, "built")
-    same(image::resolve(s, "demo:1"), id, "tagged")
+    same(image::resolve_impl(s, "demo:1"), id, "tagged")
     let cfg: image::ImageConfig = image::config_of(s, id)
     same(util::join(cfg.ic_env, ","), "APP_VERSION=7", "ARG substitution into ENV")
     same(cfg.ic_workdir, "/srv", "workdir")
@@ -126,8 +128,8 @@ fn build_rejects_unsupported_and_broken_files() is
     let s: store::Store = store::open(dir + "/store", dir + "/run", "vfs")
     util::write_file(dir + "/a/Containerfile", "RUN echo no from\n")
     same(build::build_image(s, dir + "/a", "", "x:1", [], "none"), "", "FROM must come first")
-    util::write_file(dir + "/b/Containerfile", "FROM scratch\nFROM scratch\n")
-    same(build::build_image(s, dir + "/b", "", "x:1", [], "none"), "", "multi-stage")
+    util::write_file(dir + "/b/Containerfile", "FROM scratch\nCOPY --from=nope /a /b\n")
+    same(build::build_image(s, dir + "/b", "", "x:1", [], "none"), "", "unknown stage")
     util::write_file(dir + "/c/Containerfile", "FROM scratch\nCOPY missing.txt /x\n")
     same(build::build_image(s, dir + "/c", "", "x:1", [], "none"), "", "missing source")
     util::write_file(dir + "/d/Containerfile", "FROM scratch\nFROBNICATE now\n")
@@ -201,6 +203,26 @@ fn build_fails_when_a_run_step_fails() is
     let s: store::Store = base_store(dir)
     util::write_file(dir + "/ctx/Containerfile", "FROM mini:1\nRUN exit 3\nCMD [\"/bin/true\"]\n")
     same(build::build_image(s, dir + "/ctx", "", "bad:1", [], "none"), "", "failing RUN aborts the build")
-    check(!image::exists(s, "bad:1"), "nothing tagged")
+    check(!image::exists_impl(s, "bad:1"), "nothing tagged")
+    util::rm_rf(dir)
+end
+
+#[test]
+fn build_multi_stage_cache_and_ignore() is
+    if !can_run() is return end
+    let dir: string = util::capture("mktemp -d")
+    let s: store::Store = base_store(dir)
+    util::mkdir_p(dir + "/ctx")
+    util::write_file(dir + "/ctx/a.txt", "a\n")
+    util::write_file(dir + "/ctx/secret.txt", "no\n")
+    util::write_file(dir + "/ctx/.dockerignore", "secret.txt\n")
+    util::write_file(dir + "/ctx/Containerfile", "FROM mini:1 AS first\nRUN echo built > /artifact\nFROM scratch\nCOPY --from=first /artifact /artifact\nCOPY . /src/\n")
+    let one: string = build::build_image(s, dir + "/ctx", "", "multi:1", [], "host")
+    check(one != "", "multi-stage build")
+    let two: string = build::build_image(s, dir + "/ctx", "", "multi:2", [], "host")
+    check(two != "", "cached rebuild")
+    same_int(array_len(image::config_of(s, one).ic_diff_ids), 2, "only the final stage's layers")
+    check(util::capture("ls " + util::sq(dir + "/store/buildcache") + " | wc -l") != "0", "cache written")
+    check(util::quiet("tar -tzf " + util::sq(dir + "/store/blobs/sha256") + "/* 2>/dev/null | grep -q secret") != 0, "ignored file stays out")
     util::rm_rf(dir)
 end
