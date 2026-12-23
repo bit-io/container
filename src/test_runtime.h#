@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -22,7 +24,7 @@ fn same_int(a: int, b: int, what: string) is
 end
 
 fn can_run() -> bool is
-    return util::is_root() && util::tool_exists("unshare") && util::tool_exists("pivot_root") && util::tool_exists("setpriv") && util::quiet("unshare --mount --uts --pid --fork true") == 0
+    return util::is_root() && util::tool_exists("unshare") && util::tool_exists("pivot_root") && util::quiet("unshare --mount --uts --pid --fork true") == 0
 end
 
 ;; Builds a minimal rootfs (busybox-free: copies a few host tools and their libraries).
@@ -34,7 +36,7 @@ fn make_rootfs(dir: string) is
     util::mkdir_p(dir + "/etc")
     util::mkdir_p(dir + "/out")
     let tools: string = "sh echo cat ls mkdir touch rm env hostname id sleep true false pwd ln readlink cp grep head"
-    util::quiet("for b in " + tools + "; do p=$(which $b 2>/dev/null); [ -n \"$p\" ] || continue; cp --parents -L \"$p\" " + util::sq(dir) + "/; for l in $(ldd \"$p\" 2>/dev/null | grep -o '/[^ ]*'); do cp --parents -L \"$l\" " + util::sq(dir) + "/; done; done")
+    util::quiet("for b in " + tools + "; do p=$(PATH=/usr/bin:/bin which $b 2>/dev/null); [ -n \"$p\" ] || continue; cp --parents -L \"$p\" " + util::sq(dir) + "/; for l in $(ldd \"$p\" 2>/dev/null | grep -o '/[^ ]*'); do cp --parents -L \"$l\" " + util::sq(dir) + "/; done; done")
     if util::is_dir("/bin") && util::capture("readlink /bin") != "" is util::quiet("ln -s usr/bin " + util::sq(dir + "/bin")) end
     util::write_file(dir + "/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/sh\n")
     util::write_file(dir + "/etc/group", "root:x:0:\nnobody:x:65534:\n")
@@ -45,7 +47,7 @@ fn setup(dir: string, driver: string) -> store::Store is
     make_rootfs(dir + "/rootfs")
     util::quiet("tar -cf " + util::sq(dir + "/rootfs.tar") + " -C " + util::sq(dir + "/rootfs") + " .")
     let s: store::Store = store::open(dir + "/store", dir + "/run", driver)
-    let mut c: image::ImageConfig = image::new_config()
+    let mut c: image::ImageConfig = image::new_config_impl()
     c.ic_cmd = ["/bin/sh", "-c", "echo default command"]
     c.ic_env = ["IMAGE_VAR=from-image"]
     image::import_rootfs(s, dir + "/rootfs.tar", "mini:1", c)
@@ -202,7 +204,7 @@ fn runtime_create_writes_a_bundle() is
     let env: [string] = jx::str_items(jx::field(jx::field(cfg, "process"), "env"))
     check(util::has(env, "IMAGE_VAR=from-image") && util::has(env, "EXTRA=yes"), "env merged")
     same(jx::field_str(jx::field(cfg, "process"), "cwd"), "/tmp", "cwd")
-    check(util::is_file(d + "/init.sh") && util::is_file(d + "/supervise.sh"), "scripts")
+    check(util::is_file(d + "/stage.sh") && util::is_file(d + "/supervise.sh"), "scripts")
     check(util::is_file(d + "/rootfs/etc/passwd"), "rootfs copied")
     check(runtime::create(s, o) == "", "duplicate name refused")
     check(runtime::create(s, runtime::options("missing:1")) == "", "unknown image refused")
@@ -361,14 +363,14 @@ fn runtime_exec_joins_a_running_container() is
     o = runtime::opt_add(o, "volume", dir + "/out:/out")
     let id: string = runtime::create(s, o)
     runtime::start(s, id, false)
-    let rc: int = runtime::exec(s, id, ["/bin/sh", "-c", "hostname > /out/h; echo $IMAGE_VAR > /out/v; ls /proc | head -c 0; echo $$ > /out/p"], [], "", "")
+    let rc: int = runtime::exec(s, id, ["/bin/sh", "-c", "hostname > /out/h; echo $IMAGE_VAR > /out/v; ls /proc | head -c 0; echo $$ > /out/p"], [], "", "", false)
     same_int(rc, 0, "exec exit code")
     same(util::read_trim(dir + "/out/h"), "execbox", "same uts namespace")
     same(util::read_trim(dir + "/out/v"), "from-image", "container environment")
     check(util::read_trim(dir + "/out/p") != "", "ran")
-    same_int(runtime::exec(s, id, ["/bin/sh", "-c", "exit 5"], [], "", ""), 5, "exec propagates the exit code")
+    same_int(runtime::exec(s, id, ["/bin/sh", "-c", "exit 5"], [], "", "", false), 5, "exec propagates the exit code")
     runtime::stop(s, id, 1)
-    same_int(runtime::exec(s, id, ["/bin/true"], [], "", ""), 0 - 1, "exec refuses a stopped container")
+    same_int(runtime::exec(s, id, ["/bin/true"], [], "", "", false), 0 - 1, "exec refuses a stopped container")
     util::rm_rf(dir)
 end
 
@@ -412,7 +414,7 @@ fn runtime_overlay_driver_keeps_layers_pristine() is
     same_int(runtime::wait(s, id, 20000), 0, "ran: " + runtime::logs(s, id))
     let etc: string = util::read(dir + "/out/etc")
     check(string_contains(etc, "new-file") && !string_contains(etc, "group"), "changes visible inside: " + etc)
-    let chain: string = image::layer_chains(s, image::resolve(s, "mini:1"))[0]
+    let chain: string = image::layer_chains(s, image::resolve_impl(s, "mini:1"))[0]
     check(util::is_file(store::layers_dir(s) + "/" + chain + "/diff/etc/group"), "image layer still has /etc/group")
     check(!util::exists(store::layers_dir(s) + "/" + chain + "/diff/etc/new-file"), "image layer untouched")
     check(util::is_file(runtime::dir_of(s, id) + "/upper/etc/new-file"), "change landed in the upper dir")
