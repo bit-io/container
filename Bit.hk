@@ -9,7 +9,7 @@
 -> lang        => h#
 
 [edition]
--> edition => 2026
+-> edition => 2027
 
 [build]
 -> link => static
