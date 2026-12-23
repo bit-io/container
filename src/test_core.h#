@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod reference
@@ -157,8 +159,8 @@ end
 fn reference_defaults_to_docker_hub() is
     let r: reference::Reference = reference::parse("alpine")
     check(r.rf_ok, "ok")
-    same(reference::canonical(r), "docker.io/library/alpine:latest", "canonical")
-    same(reference::familiar(r), "alpine:latest", "familiar")
+    same(reference::full_name(r), "docker.io/library/alpine:latest", "canonical")
+    same(reference::short_name(r), "alpine:latest", "familiar")
     same(reference::api_host(r), "registry-1.docker.io", "api host")
     same(reference::api_reference(r), "latest", "api ref")
 end
@@ -166,7 +168,7 @@ end
 #[test]
 fn reference_parses_user_and_registry_names() is
     let a: reference::Reference = reference::parse("user/app:1.2")
-    same(reference::canonical(a), "docker.io/user/app:1.2", "user/app")
+    same(reference::full_name(a), "docker.io/user/app:1.2", "user/app")
     let b: reference::Reference = reference::parse("ghcr.io/org/app")
     same(b.rf_domain, "ghcr.io", "domain")
     same(b.rf_path, "org/app", "path")
@@ -207,17 +209,17 @@ end
 #[test]
 fn reference_with_tag_and_digest() is
     let r: reference::Reference = reference::parse("ghcr.io/o/a:1")
-    same(reference::canonical(reference::with_tag(r, "2")), "ghcr.io/o/a:2", "with_tag")
+    same(reference::full_name(reference::with_tag(r, "2")), "ghcr.io/o/a:2", "with_tag")
     let hex: string = string_repeat("0f", 32)
-    same(reference::canonical(reference::with_digest(r, "sha256:" + hex)), "ghcr.io/o/a@sha256:" + hex, "with_digest")
+    same(reference::full_name(reference::with_digest(r, "sha256:" + hex)), "ghcr.io/o/a@sha256:" + hex, "with_digest")
 end
 
 ;; ── digest ───────────────────────────────────────────────────────────────────
 
 #[test]
 fn digest_of_known_strings() is
-    same(digest::of_string(""), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "empty")
-    same(digest::of_string("abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "abc")
+    same(digest::of_string_impl(""), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "empty")
+    same(digest::of_string_impl("abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "abc")
 end
 
 #[test]
@@ -225,26 +227,26 @@ fn digest_of_files_and_verification() is
     let dir: string = util::capture("mktemp -d")
     let f: string = dir + "/blob"
     util::write_file(f, "abc")
-    let d: string = digest::of_file(f)
+    let d: string = digest::of_file_impl(f)
     same(d, "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "file digest")
     check(digest::verify_file(d, f), "verifies")
     util::write_file(f, "abd")
     check(!digest::verify_file(d, f), "detects change")
-    same(digest::of_file(dir + "/missing"), "", "missing file")
+    same(digest::of_file_impl(dir + "/missing"), "", "missing file")
     same(digest::of_command("printf abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "command")
     util::rm_rf(dir)
 end
 
 #[test]
 fn digest_validity_and_chain_ids() is
-    check(digest::valid("sha256:" + string_repeat("0a", 32)), "valid")
-    check(!digest::valid("sha256:xyz"), "invalid")
-    check(!digest::valid("md5:" + string_repeat("0a", 32)), "wrong algo")
+    check(digest::valid_impl("sha256:" + string_repeat("0a", 32)), "valid")
+    check(!digest::valid_impl("sha256:xyz"), "invalid")
+    check(!digest::valid_impl("md5:" + string_repeat("0a", 32)), "wrong algo")
     same(digest::hex_of("sha256:abc"), "abc", "hex_of")
     let d0: string = "sha256:" + string_repeat("11", 32)
     let d1: string = "sha256:" + string_repeat("22", 32)
     same(digest::chain_id("", d0), d0, "first layer")
     let c1: string = digest::chain_id(d0, d1)
-    check(digest::valid(c1), "chain is a digest")
-    same(c1, digest::of_string(d0 + " " + d1), "chain formula")
+    check(digest::valid_impl(c1), "chain is a digest")
+    same(c1, digest::of_string_impl(d0 + " " + d1), "chain formula")
 end
