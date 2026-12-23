@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 
 pub fn version() -> int is
@@ -9,9 +11,17 @@ pub fn root_dir() -> string is
     return "/sys/fs/cgroup"
 end
 
+;; Where groups are created on v2: the root for root, otherwise the delegated
+;; parent of our own group (systemd user sessions give one to every user).
+pub fn base_dir() -> string is
+    if util::is_root() is return root_dir() + "/container" end
+    let own: string = util::capture("sed -n 's/^0:://p' /proc/self/cgroup")
+    return root_dir() + util::dirname(util::or_default(own, "/")) + "/container"
+end
+
 ;; Directories that make up the group `name` (one on v2; one per controller on v1).
 pub fn dirs(name: string) -> [string] is
-    if version() == 2 is return [root_dir() + "/container/" + name] end
+    if version() == 2 is return [base_dir() + "/" + name] end
     let mut out: [string] = []
     let ctls: [string] = ["memory", "cpu", "pids", "cpuacct", "blkio"]
     let mut i: int = 0
@@ -34,7 +44,9 @@ end
 
 ;; True when this process may create groups.
 pub fn available() -> bool is
-    if !util::is_root() is return false end
+    if !util::is_root() is
+        return version() == 2 && util::quiet("test -w " + util::sq(util::dirname(base_dir()) + "/cgroup.procs")) == 0
+    end
     if version() == 2 is return util::is_dir(root_dir()) end
     return util::is_dir(root_dir() + "/memory") || util::is_dir(root_dir() + "/pids")
 end
@@ -45,9 +57,9 @@ pub fn create(name: string, mem: int, cpu_quota: int, cpu_period: int, pids: int
     let ds: [string] = dirs(name)
     if array_len(ds) == 0 is return false end
     if version() == 2 is
-        let parent: string = root_dir() + "/container"
+        let parent: string = base_dir()
         util::mkdir_p(parent)
-        put(root_dir() + "/cgroup.subtree_control", "+cpu +memory +pids")
+        put(util::dirname(parent) + "/cgroup.subtree_control", "+cpu +memory +pids")
         put(parent + "/cgroup.subtree_control", "+cpu +memory +pids")
         util::mkdir_p(ds[0])
         if mem > 0 is put(ds[0] + "/memory.max", to_string(mem)) end
