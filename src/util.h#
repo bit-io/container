@@ -1,3 +1,5 @@
+using: 2027
+
 extern static [c] is
     fn system(cmd: string) -> int
 end
@@ -260,6 +262,8 @@ end
 
 pub fn read(path: string) -> string is
     if !p_file_exists(path) is return "" end
+    ;; pseudo files report size 0, which file_read takes literally
+    if string_starts_with(path, "/proc/") || string_starts_with(path, "/sys/") is return shell("cat " + sq(path) + " 2>/dev/null") end
     return p_read(path)
 end
 
