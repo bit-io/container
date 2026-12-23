@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 
 fn sha_cmd() -> string is
@@ -5,7 +7,7 @@ fn sha_cmd() -> string is
     return "shasum -a 256"
 end
 
-pub fn valid(d: string) -> bool is
+pub fn valid_impl(d: string) -> bool is
     if !string_starts_with(d, "sha256:") is return false end
     let h: string = string_slice(d, 7, string_len(d))
     return string_len(h) == 64 && util::is_hex(h)
@@ -23,7 +25,7 @@ pub fn tag(hex: string) -> string is
     return "sha256:" + hex
 end
 
-pub fn of_file(path: string) -> string is
+pub fn of_file_impl(path: string) -> string is
     if !util::exists(path) is return "" end
     let h: string = util::capture(sha_cmd() + " " + util::sq(path) + " 2>/dev/null | cut -d' ' -f1")
     if string_len(h) != 64 is return "" end
@@ -37,24 +39,24 @@ pub fn of_command(cmd: string) -> string is
     return tag(h)
 end
 
-pub fn of_string(s: string) -> string is
+pub fn of_string_impl(s: string) -> string is
     if string_len(s) < 60000 is
         return of_command("printf '%s' " + util::sq(s))
     end
     let tmp: string = util::capture("mktemp")
     util::write_file(tmp, s)
-    let d: string = of_file(tmp)
+    let d: string = of_file_impl(tmp)
     util::quiet("rm -f " + util::sq(tmp))
     return d
 end
 
 pub fn verify_file(expected: string, path: string) -> bool is
-    if !valid(expected) is return false end
-    return of_file(path) == expected
+    if !valid_impl(expected) is return false end
+    return of_file_impl(path) == expected
 end
 
 ;; OCI chain id: chain(0) = diff_id(0); chain(n) = sha256(chain(n-1) + " " + diff_id(n)).
 pub fn chain_id(parent_chain: string, diff_id: string) -> string is
     if parent_chain == "" is return diff_id end
-    return of_string(parent_chain + " " + diff_id)
+    return of_string_impl(parent_chain + " " + diff_id)
 end
