@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod store
 mod cgroup
@@ -17,7 +19,7 @@ pub struct HostInfo is
 end
 
 pub fn required_tools() -> [string] is
-    return ["unshare", "nsenter", "pivot_root", "mount", "umount", "setpriv", "tar", "gzip", "curl", "sha256sum", "find", "sort", "comm", "cut", "mkfifo", "cp", "ps"]
+    return ["unshare", "nsenter", "pivot_root", "mount", "umount", "tar", "gzip", "curl", "sha256sum", "find", "sort", "comm", "cut", "mkfifo", "cp", "ps"]
 end
 
 pub fn optional_tools() -> [string] is
@@ -34,7 +36,7 @@ fn missing_of(tools: [string]) -> [string] is
     return out
 end
 
-pub fn info() -> HostInfo is
+pub fn info_impl() -> HostInfo is
     return HostInfo { hi_arch: util::arch(), hi_kernel: util::capture("uname -r"), hi_root: util::is_root(), hi_cgroup: cgroup::version(), hi_cgroup_ok: cgroup::available(), hi_overlay: store::overlay_usable(), hi_userns: util::quiet("unshare --user --map-root-user true") == 0, hi_bridge: network::available() && util::tool_exists("iptables"), hi_missing: missing_of(required_tools()), hi_optional: missing_of(optional_tools()) }
 end
 
@@ -45,7 +47,7 @@ end
 
 ;; A human readable report, one line per check.
 pub fn doctor() -> [string] is
-    let h: HostInfo = info()
+    let h: HostInfo = info_impl()
     let mut out: [string] = []
     out = array_push(out, "host     " + h.hi_arch + ", kernel " + h.hi_kernel + (if h.hi_root then ", running as root" else ", running unprivileged"))
     out = array_push(out, mark(array_len(h.hi_missing) == 0, "required tools" + (if array_len(h.hi_missing) == 0 then "" else ": " + util::join(h.hi_missing, ", "))))
