@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -59,7 +61,7 @@ pub fn credentials(s: store::Store, domain: string) -> string is
 end
 
 ;; Remembers credentials in <store>/auth.json (mode 0600).
-pub fn login(s: store::Store, domain: string, user: string, password: string) -> bool is
+pub fn login_impl(s: store::Store, domain: string, user: string, password: string) -> bool is
     let path: string = s.st_root + "/auth.json"
     let old: string = util::read(path)
     let mut parts: [string] = []
@@ -76,7 +78,7 @@ pub fn login(s: store::Store, domain: string, user: string, password: string) ->
     return true
 end
 
-pub fn logout(s: store::Store, domain: string) -> bool is
+pub fn logout_impl(s: store::Store, domain: string) -> bool is
     let path: string = s.st_root + "/auth.json"
     let old: string = util::read(path)
     let mut parts: [string] = []
@@ -266,7 +268,7 @@ pub fn pull(s: store::Store, name: string) -> string is
         close_session(se)
         return ""
     end
-    if r.rf_digest != "" && digest::of_string(manifest) != r.rf_digest is
+    if r.rf_digest != "" && digest::of_string_impl(manifest) != r.rf_digest is
         util::eprint("pull: manifest does not match the requested digest")
         close_session(se)
         return ""
@@ -274,12 +276,12 @@ pub fn pull(s: store::Store, name: string) -> string is
     if image::is_index(manifest) is
         let pick: string = image::pick_manifest(manifest, "linux", util::arch())
         if pick == "" is
-            util::eprint("pull: no linux/" + util::arch() + " variant of " + reference::canonical(r))
+            util::eprint("pull: no linux/" + util::arch() + " variant of " + reference::full_name(r))
             close_session(se)
             return ""
         end
         manifest = fetch_manifest(se, pick)
-        if manifest == "" || digest::of_string(manifest) != pick is
+        if manifest == "" || digest::of_string_impl(manifest) != pick is
             util::eprint("pull: platform manifest is missing or corrupt")
             close_session(se)
             return ""
@@ -307,7 +309,7 @@ pub fn pull(s: store::Store, name: string) -> string is
         i += 1
     end
     close_session(se)
-    return image::install(s, manifest, [reference::canonical(r)])
+    return image::install(s, manifest, [reference::full_name(r)])
 end
 
 ;; ── Push ─────────────────────────────────────────────────────────────────────
@@ -342,7 +344,7 @@ end
 
 ;; Pushes a local image to `dest` (e.g. "localhost:5000/team/app:1"). Returns true on success.
 pub fn push(s: store::Store, source: string, dest: string) -> bool is
-    let id: string = image::resolve(s, source)
+    let id: string = image::resolve_impl(s, source)
     if id == "" is
         util::eprint("push: unknown image " + source)
         return false
