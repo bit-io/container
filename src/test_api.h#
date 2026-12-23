@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod lib
 
@@ -14,7 +16,7 @@ fn same_int(a: int, b: int, what: string) is
 end
 
 fn can_run() -> bool is
-    return util::is_root() && util::tool_exists("unshare") && util::tool_exists("pivot_root") && util::tool_exists("setpriv") && util::quiet("unshare --mount --uts --pid --fork true") == 0
+    return util::is_root() && util::tool_exists("unshare") && util::tool_exists("pivot_root") && util::quiet("unshare --mount --uts --pid --fork true") == 0
 end
 
 fn make_rootfs(dir: string) is
