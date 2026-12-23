@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -52,16 +54,16 @@ fn two_layer_image(s: store::Store, work: string) -> string is
     util::write_file(l2 + "/d/.wh..wh..opq", "")
     util::write_file(l2 + "/d/z", "z\n")
     tar_of(l2, work + "/l2.tar", false)
-    let d1: string = digest::of_file(work + "/l1.tar.gz")
-    let d2: string = digest::of_file(work + "/l2.tar")
+    let d1: string = digest::of_file_impl(work + "/l1.tar.gz")
+    let d2: string = digest::of_file_impl(work + "/l2.tar")
     util::quiet("cp " + util::sq(work + "/l1.tar.gz") + " " + util::sq(store::blob_path(s, d1)))
     util::quiet("cp " + util::sq(work + "/l2.tar") + " " + util::sq(store::blob_path(s, d2)))
-    let mut c: image::ImageConfig = image::new_config()
+    let mut c: image::ImageConfig = image::new_config_impl()
     c.ic_cmd = ["/bin/sh"]
-    c.ic_diff_ids = [digest::of_command(image::decompress_cmd(work + "/l1.tar.gz")), digest::of_file(work + "/l2.tar")]
+    c.ic_diff_ids = [digest::of_command(image::decompress_cmd(work + "/l1.tar.gz")), digest::of_file_impl(work + "/l2.tar")]
     c.ic_history = ["layer one", "layer two"]
     let cfg: string = image::config_to_json(c)
-    let cd: string = digest::of_string(cfg)
+    let cd: string = digest::of_string_impl(cfg)
     util::write_file(store::blob_path(s, cd), cfg)
     let m: string = image::build_manifest(cd, string_len(cfg), [d1, d2], [util::file_size(work + "/l1.tar.gz"), util::file_size(work + "/l2.tar")], [image::layer_media_type(work + "/l1.tar.gz"), image::layer_media_type(work + "/l2.tar")])
     return image::install(s, m, ["docker.io/library/two:latest"])
@@ -84,7 +86,7 @@ end
 
 #[test]
 fn image_config_roundtrips_through_json() is
-    let mut c: image::ImageConfig = image::new_config()
+    let mut c: image::ImageConfig = image::new_config_impl()
     c.ic_cmd = ["/bin/sh", "-c", "echo \"hi\""]
     c.ic_entrypoint = ["/entry"]
     c.ic_env = ["A=1", "PATH=/bin"]
@@ -125,25 +127,25 @@ fn image_import_rootfs_and_lookup() is
     let s: store::Store = open_store(dir)
     tiny_rootfs(dir + "/root")
     tar_of(dir + "/root", dir + "/root.tar", false)
-    let mut c: image::ImageConfig = image::new_config()
+    let mut c: image::ImageConfig = image::new_config_impl()
     c.ic_cmd = ["/bin/sh"]
     let id: string = image::import_rootfs(s, dir + "/root.tar", "tiny:1", c)
     check(string_len(id) == 64, "image id is a sha256 hex")
-    same(image::resolve(s, "tiny:1"), id, "by name")
-    same(image::resolve(s, "docker.io/library/tiny:1"), id, "by canonical name")
-    same(image::resolve(s, string_slice(id, 0, 12)), id, "by id prefix")
-    same(image::resolve(s, "tiny:2"), "", "unknown tag")
-    check(image::exists(s, "tiny:1"), "exists")
+    same(image::resolve_impl(s, "tiny:1"), id, "by name")
+    same(image::resolve_impl(s, "docker.io/library/tiny:1"), id, "by canonical name")
+    same(image::resolve_impl(s, string_slice(id, 0, 12)), id, "by id prefix")
+    same(image::resolve_impl(s, "tiny:2"), "", "unknown tag")
+    check(image::exists_impl(s, "tiny:1"), "exists")
     let layers: [string] = image::layer_chains(s, id)
     same_int(array_len(layers), 1, "one layer")
     check(util::is_file(store::layers_dir(s) + "/" + layers[0] + "/diff/etc/os-release"), "layer unpacked")
-    let list: [image::ImageInfo] = image::list(s)
+    let list: [image::ImageInfo] = image::list_impl(s)
     same_int(array_len(list), 1, "list")
     same(list[0].ii_names[0], "docker.io/library/tiny:1", "listed name")
     check(list[0].ii_size > 0, "size recorded")
     let cfg: image::ImageConfig = image::config_of(s, id)
     same(cfg.ic_cmd[0], "/bin/sh", "config cmd")
-    let insp: string = image::inspect(s, "tiny:1")
+    let insp: string = image::inspect_impl(s, "tiny:1")
     check(jx::looks_valid(insp), "inspect is json")
     same(jx::field_str(insp, "Id"), "sha256:" + id, "inspect id")
     util::rm_rf(dir)
@@ -174,7 +176,7 @@ fn image_install_rejects_corrupt_blobs() is
     let s: store::Store = open_store(dir)
     tiny_rootfs(dir + "/root")
     tar_of(dir + "/root", dir + "/root.tar", false)
-    let id: string = image::import_rootfs(s, dir + "/root.tar", "bad:1", image::new_config())
+    let id: string = image::import_rootfs(s, dir + "/root.tar", "bad:1", image::new_config_impl())
     check(id != "", "first install")
     let rec: string = util::read(store::images_dir(s) + "/" + id + "/manifest.json")
     let layer: string = jx::field_str(jx::items(jx::field(rec, "layers"))[0], "digest")
@@ -183,7 +185,7 @@ fn image_install_rejects_corrupt_blobs() is
     util::mkdir_p(store::layers_dir(s))
     util::write_file(store::blob_path(s, layer), "garbage")
     same(image::install(s, rec, ["bad:1"]), "", "corrupt layer is refused")
-    check(!image::exists(s, "bad:1"), "nothing registered")
+    check(!image::exists_impl(s, "bad:1"), "nothing registered")
     util::rm_rf(dir)
 end
 
@@ -193,16 +195,16 @@ fn image_tag_and_remove() is
     let s: store::Store = open_store(dir)
     tiny_rootfs(dir + "/root")
     tar_of(dir + "/root", dir + "/root.tar", false)
-    let id: string = image::import_rootfs(s, dir + "/root.tar", "tiny:1", image::new_config())
-    check(image::tag(s, "tiny:1", "mirror.local/tiny:stable"), "tag")
-    same(image::resolve(s, "mirror.local/tiny:stable"), id, "new name resolves")
+    let id: string = image::import_rootfs(s, dir + "/root.tar", "tiny:1", image::new_config_impl())
+    check(image::tag_impl(s, "tiny:1", "mirror.local/tiny:stable"), "tag")
+    same(image::resolve_impl(s, "mirror.local/tiny:stable"), id, "new name resolves")
     same_int(array_len(image::names_of(s, id)), 2, "two names")
-    check(image::remove(s, "tiny:1", false), "untag")
-    check(image::exists(s, "mirror.local/tiny:stable"), "still there under the other name")
+    check(image::remove_impl(s, "tiny:1", false), "untag")
+    check(image::exists_impl(s, "mirror.local/tiny:stable"), "still there under the other name")
     util::write_file(store::containers_dir(s) + "/c1/state", "image=" + id + "\nstatus=created\n")
-    check(!image::remove(s, "mirror.local/tiny:stable", false), "refused while a container uses it")
-    check(image::remove(s, "mirror.local/tiny:stable", true), "forced removal")
-    check(!image::exists(s, "mirror.local/tiny:stable"), "gone")
+    check(!image::remove_impl(s, "mirror.local/tiny:stable", false), "refused while a container uses it")
+    check(image::remove_impl(s, "mirror.local/tiny:stable", true), "forced removal")
+    check(!image::exists_impl(s, "mirror.local/tiny:stable"), "gone")
     same_int(array_len(util::lines(util::capture("ls " + util::sq(store::layers_dir(s))))), 0, "layers collected")
     same_int(array_len(util::lines(util::capture("ls " + util::sq(store::blobs_dir(s))))), 0, "blobs collected")
     util::rm_rf(dir)
@@ -219,7 +221,7 @@ fn image_layout_roundtrip_between_stores() is
     check(jx::looks_valid(util::read(dir + "/oci/index.json")), "index.json")
     let id2: string = image::import_layout(b, dir + "/oci", "")
     same(id2, id, "same image id after import")
-    same(image::resolve(b, "two:latest"), id, "name travelled in the annotation")
+    same(image::resolve_impl(b, "two:latest"), id, "name travelled in the annotation")
     let chains: [string] = image::layer_chains(b, id2)
     check(!util::exists(store::layers_dir(b) + "/" + chains[1] + "/diff/a.txt"), "whiteout applied in the second store")
     util::quiet("echo tampered >> " + util::sq(dir + "/oci/blobs/sha256/" + digest::hex_of(jx::field_str(jx::items(jx::field(util::read(store::images_dir(a) + "/" + id + "/manifest.json"), "layers"))[1], "digest"))))
@@ -234,15 +236,15 @@ fn image_gc_keeps_shared_layers() is
     let s: store::Store = open_store(dir)
     tiny_rootfs(dir + "/r1")
     tar_of(dir + "/r1", dir + "/r1.tar", false)
-    let a: string = image::import_rootfs(s, dir + "/r1.tar", "one:1", image::new_config())
-    let mut c2: image::ImageConfig = image::new_config()
+    let a: string = image::import_rootfs(s, dir + "/r1.tar", "one:1", image::new_config_impl())
+    let mut c2: image::ImageConfig = image::new_config_impl()
     c2.ic_cmd = ["/other"]
     let b: string = image::import_rootfs(s, dir + "/r1.tar", "two:1", c2)
     check(a != b, "different configs give different ids")
     same(image::layer_chains(s, a)[0], image::layer_chains(s, b)[0], "layer shared")
-    check(image::remove(s, "one:1", false), "remove first")
+    check(image::remove_impl(s, "one:1", false), "remove first")
     check(util::is_dir(store::layers_dir(s) + "/" + image::layer_chains(s, b)[0] + "/diff"), "shared layer survives")
-    check(image::exists(s, "two:1"), "second image intact")
+    check(image::exists_impl(s, "two:1"), "second image intact")
     util::rm_rf(dir)
 end
 
