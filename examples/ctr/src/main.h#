@@ -1,4 +1,6 @@
-use "bit -> container"
+using: 2027
+
+get [bit::container]
 
 extern static [c] is
     fn exit(code: int)
@@ -14,16 +16,16 @@ fn short(id: string) -> string is
 end
 
 fn usage() is
-    write("usage: ctr <doctor|pull|images|rmi|run|ps|logs|stop|rm|exec|inspect|build|save|load|import|push|login> ...")
+    writeln("usage: ctr <doctor|pull|images|rmi|run|ps|logs|stop|rm|exec|inspect|build|save|load|import|push|login> ...")
 end
 
 fn fail(msg: string) is
-    write("ctr: " + msg)
+    writeln("ctr: " + msg)
     exit(1)
 end
 
 fn cmd_images(s: container::store::Store) is
-    write(string_pad_right("IMAGE ID", 14) + string_pad_right("SIZE", 14) + "NAMES")
+    writeln(string_pad_right("IMAGE ID", 14) + string_pad_right("SIZE", 14) + "NAMES")
     let all = container::image_list(s)
     let mut i: int = 0
     while i < array_len(all) is
@@ -35,18 +37,18 @@ fn cmd_images(s: container::store::Store) is
             names = names + it.ii_names[n]
             n += 1
         end
-        write(string_pad_right(short(it.ii_id), 14) + string_pad_right(to_string(it.ii_size / 1024) + " KiB", 14) + names)
+        writeln(string_pad_right(short(it.ii_id), 14) + string_pad_right(to_string(it.ii_size / 1024) + " KiB", 14) + names)
         i += 1
     end
 end
 
 fn cmd_ps(s: container::store::Store) is
-    write(string_pad_right("CONTAINER", 14) + string_pad_right("STATUS", 10) + string_pad_right("NAME", 18) + string_pad_right("IMAGE", 22) + "COMMAND")
+    writeln(string_pad_right("CONTAINER", 14) + string_pad_right("STATUS", 10) + string_pad_right("NAME", 18) + string_pad_right("IMAGE", 22) + "COMMAND")
     let all = container::container_list(s)
     let mut i: int = 0
     while i < array_len(all) is
         let c = all[i]
-        write(string_pad_right(short(c.ci_id), 14) + string_pad_right(c.ci_status, 10) + string_pad_right(c.ci_name, 18) + string_pad_right(c.ci_image, 22) + c.ci_command)
+        writeln(string_pad_right(short(c.ci_id), 14) + string_pad_right(c.ci_status, 10) + string_pad_right(c.ci_name, 18) + string_pad_right(c.ci_image, 22) + c.ci_command)
         i += 1
     end
 end
@@ -115,14 +117,14 @@ fn cmd_run(s: container::store::Store, a: [string]) -> int is
     end
     o = container::set_command(o, cmd)
     if !container::image_exists(s, image_ref) is
-        write("Unable to find image '" + image_ref + "' locally, pulling...")
+        writeln("Unable to find image '" + image_ref + "' locally, pulling...")
         if container::image_pull(s, image_ref) == "" is fail("cannot pull " + image_ref) end
     end
     if container::option_flag(o, "detach") is
         let id: string = container::container_create(s, o)
         if id == "" is return 1 end
         if container::container_start(s, id, false) != 0 is return 1 end
-        write(id)
+        writeln(id)
         return 0
     end
     return container::container_run(s, o)
@@ -145,7 +147,7 @@ fn main() is
         let lines = container::doctor()
         let mut i: int = 0
         while i < array_len(lines) is
-            write(lines[i])
+            writeln(lines[i])
             i += 1
         end
         return
@@ -154,7 +156,7 @@ fn main() is
     if cmd == "pull" is
         let id: string = container::image_pull(s, arg_at(a, 2))
         if id == "" is exit(1) end
-        write(short(id))
+        writeln(short(id))
     else if cmd == "images" is
         cmd_images(s)
     else if cmd == "rmi" is
@@ -164,7 +166,7 @@ fn main() is
     else if cmd == "run" is
         exit(cmd_run(s, a))
     else if cmd == "logs" is
-        write(container::container_logs(s, find_or_fail(s, arg_at(a, 2))))
+        writeln(container::container_logs(s, find_or_fail(s, arg_at(a, 2))))
     else if cmd == "stop" is
         if !container::container_stop(s, find_or_fail(s, arg_at(a, 2)), 10) is exit(1) end
     else if cmd == "rm" is
@@ -181,9 +183,9 @@ fn main() is
     else if cmd == "inspect" is
         let id: string = container::container_find(s, arg_at(a, 2))
         if id != "" is
-            write(container::container_inspect(s, id))
+            writeln(container::container_inspect(s, id))
         else is
-            write(container::image_inspect(s, arg_at(a, 2)))
+            writeln(container::image_inspect(s, arg_at(a, 2)))
         end
     else if cmd == "build" is
         let mut tag: string = ""
@@ -212,17 +214,17 @@ fn main() is
         end
         let id: string = container::build_image(s, ctx, file, tag, bargs, net)
         if id == "" is exit(1) end
-        write(short(id))
+        writeln(short(id))
     else if cmd == "save" is
         if !container::image_export(s, arg_at(a, 2), arg_at(a, 3)) is exit(1) end
     else if cmd == "load" is
         let id: string = container::image_load(s, arg_at(a, 2), arg_at(a, 3))
         if id == "" is exit(1) end
-        write(short(id))
+        writeln(short(id))
     else if cmd == "import" is
         let id: string = container::image_import(s, arg_at(a, 2), arg_at(a, 3))
         if id == "" is exit(1) end
-        write(short(id))
+        writeln(short(id))
     else if cmd == "push" is
         if !container::image_push(s, arg_at(a, 2), arg_at(a, 3)) is exit(1) end
     else if cmd == "login" is
