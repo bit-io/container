@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod store
 
@@ -7,7 +9,7 @@ pub fn gateway() -> string is return "10.88.0.1" end
 pub fn prefix() -> string is return "10.88." end
 
 pub fn valid_mode(mode: string) -> bool is
-    return mode == "host" || mode == "none" || mode == "bridge"
+    return mode == "host" || mode == "none" || mode == "bridge" || mode == "slirp"
 end
 
 ;; True when bridge networking can work on this host.
@@ -188,4 +190,74 @@ end
 pub fn teardown(s: store::Store, id: string, ip: string, publish: [string]) is
     run_all(plan_teardown(id, ip, publish), false)
     release_ip(s, ip)
+end
+
+;; ── Named network namespaces (pods share one) ───────────────────────────────
+
+pub fn netns_path(name: string) -> string is
+    return "/var/run/netns/ctr-" + name
+end
+
+;; Creates and wires the namespace once. Returns its address, "" on failure.
+pub fn netns_ensure(s: store::Store, name: string, publish: [string]) -> string is
+    let info: string = s.st_run + "/netns-" + name
+    if util::exists(netns_path(name)) && util::exists(info) is
+        return util::head_before(util::read_trim(info), " ")
+    end
+    if !available() is return "" end
+    let key: string = util::rand_hex(16)
+    let ip: string = alloc_ip(s, key)
+    if ip == "" is return "" end
+    if util::quiet("ip netns add ctr-" + name) != 0 is
+        release_ip(s, ip)
+        return ""
+    end
+    let cmds: [string] = plan_setup(key, 0, ip, publish)
+    let mut i: int = 0
+    while i < array_len(cmds) is
+        let c: string = string_replace(string_replace(cmds[i], "nsenter -t 0 -n ", "ip netns exec ctr-" + name + " "), " netns 0", " netns ctr-" + name)
+        if util::quiet(c) != 0 is
+            util::eprint("network: command failed: " + c)
+            run_all(plan_teardown(key, ip, publish), false)
+            release_ip(s, ip)
+            util::quiet("ip netns del ctr-" + name)
+            return ""
+        end
+        i += 1
+    end
+    util::write_file(info, ip + " " + key + " " + util::join(publish, ",") + "\n")
+    return ip
+end
+
+pub fn netns_remove(s: store::Store, name: string) is
+    let info: string = s.st_run + "/netns-" + name
+    let f: [string] = string_split(util::read_trim(info), " ")
+    if array_len(f) >= 2 is
+        let publish: [string] = if array_len(f) > 2 then util::csv(f[2]) else [] end
+        teardown(s, f[1], f[0], publish)
+    end
+    util::quiet("ip netns del ctr-" + name)
+    util::quiet("rm -f " + util::sq(info))
+end
+
+;; ── Rootless networking ─────────────────────────────────────────────────────
+
+;; Connects the network namespace of `pid` with pasta (supports published
+;; ports) or slirp4netns (outbound only).
+pub fn setup_rootless(pid: int, publish: [string]) -> bool is
+    if util::tool_exists("pasta") is
+        let mut cmd: string = "pasta --config-net --quiet"
+        let mut i: int = 0
+        while i < array_len(publish) is
+            let pm: PortMap = parse_publish(publish[i])
+            if pm.pm_ok is cmd = cmd + (if pm.pm_proto == "udp" then " -u " else " -t " end) + to_string(pm.pm_host_port) + ":" + to_string(pm.pm_ctr_port) end
+            i += 1
+        end
+        return util::quiet(cmd + " " + to_string(pid)) == 0
+    end
+    if util::tool_exists("slirp4netns") is
+        if array_len(publish) > 0 is util::eprint("network: slirp4netns cannot publish ports; install pasta") end
+        return util::run("slirp4netns --configure --mtu=65520 " + to_string(pid) + " tap0 >/dev/null 2>&1 &") == 0
+    end
+    return false
 end
