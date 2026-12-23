@@ -1,0 +1,76 @@
+using: 2027
+
+;; Seccomp profiles. A spec is "default", "strict", "no-network", "unconfined"
+;; or the path of an OCI seccomp JSON file (defaultAction + syscalls[].names).
+
+mod util
+mod jx
+
+pub fn names() -> [string] is
+    return ["default", "strict", "no-network"]
+end
+
+fn base() -> [string] is
+    return ["kexec_load", "kexec_file_load", "reboot", "swapon", "swapoff", "init_module", "finit_module", "delete_module", "create_module", "acct", "settimeofday", "clock_settime", "clock_adjtime", "adjtimex", "pivot_root", "mount", "umount2", "move_mount", "open_tree", "fsopen", "fsmount", "fsconfig", "mount_setattr", "bpf", "perf_event_open", "iopl", "ioperm", "quotactl", "lookup_dcookie", "nfsservctl", "open_by_handle_at"]
+end
+
+pub fn denied(name: string) -> [string] is
+    if name == "default" is return base() end
+    if name == "strict" is
+        return array_concat(base(), ["ptrace", "process_vm_readv", "process_vm_writev", "keyctl", "add_key", "request_key", "unshare", "setns", "clone3", "userfaultfd", "personality", "name_to_handle_at", "mknod", "mknodat", "io_uring_setup"])
+    end
+    if name == "no-network" is
+        return array_concat(base(), ["socket", "connect", "accept", "accept4", "bind", "listen", "sendto", "recvfrom", "sendmsg", "recvmsg", "socketpair", "io_uring_setup"])
+    end
+    return []
+end
+
+fn oci(default_action: string, action: string, list: [string]) -> string is
+    let rule: string = jx::obj([jx::kv("names", jx::str_arr(list)), jx::kv("action", jx::q(action))])
+    return jx::obj([jx::kv("defaultAction", jx::q(default_action)), jx::kv("syscalls", jx::arr([rule]))])
+end
+
+;; OCI JSON of a built-in profile ("" for an unknown name).
+pub fn render(name: string) -> string is
+    if array_len(denied(name)) == 0 is return "" end
+    return oci("SCMP_ACT_ALLOW", "SCMP_ACT_ERRNO", denied(name)) + "\n"
+end
+
+;; Resolved rules: first item "allow" or "deny" (the default action), then the
+;; syscalls that are the exception. [] when the spec cannot be resolved.
+pub fn resolve(spec_text: string) -> [string] is
+    if spec_text == "unconfined" is return ["allow"] end
+    if array_len(denied(spec_text)) > 0 is return array_concat(["allow"], denied(spec_text)) end
+    if !util::is_file(spec_text) is return [] end
+    let doc: string = util::read(spec_text)
+    if !jx::looks_valid(doc) is return [] end
+    let def: string = jx::field_str(doc, "defaultAction")
+    if def != "SCMP_ACT_ALLOW" && def != "SCMP_ACT_ERRNO" is return [] end
+    let allow_default: bool = def == "SCMP_ACT_ALLOW"
+    let mut out: [string] = [if allow_default then "allow" else "deny" end]
+    let rules: [string] = jx::items(jx::field(doc, "syscalls"))
+    let mut i: int = 0
+    while i < array_len(rules) is
+        let action: string = jx::field_str(rules[i], "action")
+        ;; argument filters are not supported: refuse rather than loosen silently
+        if array_len(jx::items(jx::field(rules[i], "args"))) > 0 is return [] end
+        if (allow_default && action != "SCMP_ACT_ALLOW") || (!allow_default && action == "SCMP_ACT_ALLOW") is
+            out = array_concat(out, jx::str_items(jx::field(rules[i], "names")))
+        end
+        i += 1
+    end
+    return out
+end
+
+;; "linux.seccomp" JSON for resolved rules ("" when nothing is filtered).
+pub fn to_oci(rules: [string]) -> string is
+    if array_len(rules) == 0 || (rules[0] == "allow" && array_len(rules) == 1) is return "" end
+    let mut list: [string] = []
+    let mut i: int = 1
+    while i < array_len(rules) is
+        list = array_push(list, rules[i])
+        i += 1
+    end
+    if rules[0] == "allow" is return oci("SCMP_ACT_ALLOW", "SCMP_ACT_ERRNO", list) end
+    return oci("SCMP_ACT_ERRNO", "SCMP_ACT_ALLOW", list)
+end
