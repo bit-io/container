@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 
 pub struct Reference is
@@ -116,7 +118,7 @@ pub fn parse(input: string) -> Reference is
 end
 
 ;; docker.io/library/alpine:latest
-pub fn canonical(r: Reference) -> string is
+pub fn full_name(r: Reference) -> string is
     let mut out: string = r.rf_domain + "/" + r.rf_path
     if r.rf_tag != "" is out = out + ":" + r.rf_tag end
     if r.rf_digest != "" is out = out + "@" + r.rf_digest end
@@ -124,7 +126,7 @@ pub fn canonical(r: Reference) -> string is
 end
 
 ;; alpine:latest  (Docker Hub library images lose their prefix)
-pub fn familiar(r: Reference) -> string is
+pub fn short_name(r: Reference) -> string is
     let mut name: string = r.rf_domain + "/" + r.rf_path
     if r.rf_domain == "docker.io" is
         name = r.rf_path
