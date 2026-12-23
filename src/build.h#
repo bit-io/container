@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -24,6 +26,9 @@ pub struct BuildState is
     pub bs_user:      string
     pub bs_ok:        bool
     pub bs_error:     string
+    pub bs_stages:    [string]     ;; finished stages, "name=rootfs"
+    pub bs_key:       string       ;; cache key of everything built so far
+    pub bs_cache:     bool
 end
 
 ;; ── Parsing ──────────────────────────────────────────────────────────────────
@@ -197,7 +202,7 @@ fn commit_layer(s: store::Store, st: BuildState, before: string, after: string, 
         util::quiet("tar -cf " + util::sq(tar) + " -T /dev/null")
     end
     if array_len(deleted) > 0 is util::quiet("tar -rf " + util::sq(tar) + " -C " + util::sq(t + "/wh") + " .") end
-    let diff: string = digest::of_file(tar)
+    let diff: string = digest::of_file_impl(tar)
     let gz: string = tar + ".gz"
     util::quiet("gzip -n -c " + util::sq(tar) + " > " + util::sq(gz))
     let blob: string = image::put_blob(s, gz)
@@ -254,14 +259,17 @@ end
 ;; COPY / ADD: copies from the build context into the working root.
 fn do_copy(st: BuildState, rest: string, extract: bool) -> BuildState is
     let mut chown: string = ""
+    let mut ctx: string = st.bs_ctx
     let mut words: [string] = []
     let parts: [string] = util::lines(string_replace(rest, " ", "\n"))
     let mut i: int = 0
     while i < array_len(parts) is
         if string_starts_with(parts[i], "--chown=") is
             chown = string_slice(parts[i], 8, string_len(parts[i]))
-        else if string_starts_with(parts[i], "--from") is
-            return fail(st, "COPY --from (multi-stage builds) is not supported")
+        else if string_starts_with(parts[i], "--from=") is
+            let stage: string = string_slice(parts[i], 7, string_len(parts[i]))
+            ctx = lookup(st.bs_stages, stage)
+            if ctx == "" is return fail(st, "COPY --from: no earlier stage called '" + stage + "'") end
         else if string_starts_with(parts[i], "--chmod") || string_starts_with(parts[i], "--link") is
             i += 0
         else is
@@ -281,7 +289,7 @@ fn do_copy(st: BuildState, rest: string, extract: bool) -> BuildState is
         if string_starts_with(src, "http://") || string_starts_with(src, "https://") is return fail(st, "ADD/COPY of URLs is not supported: " + src) end
         if !safe_glob(src) is return fail(st, "unsupported source pattern: " + src) end
         let pat: string = if string_starts_with(src, "/") then string_slice(src, 1, string_len(src)) else src
-        let body: string = "cd " + util::sq(st.bs_ctx) + " && n=0 && for f in " + pat + "; do [ -e \"$f\" ] || continue; n=$((n+1)); "
+        let body: string = "cd " + util::sq(ctx) + " && top=$(realpath .) && n=0 && for f in " + pat + "; do [ -e \"$f\" ] || continue; n=$((n+1)); case \"$(realpath \"$f\")/\" in \"$top\"/*) ;; *) exit 1;; esac; "
         let mut cmd: string = body
         cmd = cmd + "if [ -d \"$f\" ]; then mkdir -p " + util::sq(target) + " && cp -a \"$f\"/. " + util::sq(target) + "/; "
         if extract is
@@ -329,6 +337,113 @@ fn do_run(s: store::Store, st: BuildState, rest: string) -> BuildState is
     util::quiet("rm -rf " + util::sq(st.bs_work + "/.po"))
     if rc != 0 is return fail(st, "RUN failed (exit code " + to_string(rc) + "): " + rest) end
     return st
+end
+
+;; ── Build cache ─────────────────────────────────────────────────────────────
+
+fn hash_text(st: BuildState, text: string) -> string is
+    util::write_file(st.bs_tmp + "/key.txt", text)
+    return digest::of_file_impl(st.bs_tmp + "/key.txt")
+end
+
+;; Content hash of the files a COPY / ADD reads.
+fn sources_hash(st: BuildState, rest: string) -> string is
+    let mut ctx: string = st.bs_ctx
+    let mut words: [string] = []
+    for w in string_split(rest, " ") is
+        if string_starts_with(w, "--from=") is
+            ctx = lookup(st.bs_stages, string_slice(w, 7, string_len(w)))
+        else if w != "" && !string_starts_with(w, "--") is
+            words = array_push(words, w)
+        end
+    end
+    let mut files: string = ""
+    let mut i: int = 0
+    while i < array_len(words) - 1 is
+        if !safe_glob(words[i]) is return util::rand_hex(16) end
+        let w2: string = words[i]
+        files = files + " " + (if string_starts_with(w2, "/") then "." + w2 else "./" + w2 end)
+        i += 1
+    end
+    if ctx == "" is return util::rand_hex(16) end
+    return util::capture("cd " + util::sq(ctx) + " && tar -cf - --sort=name --mtime=@0 --numeric-owner " + files + " 2>/dev/null | sha256sum")
+end
+
+fn cache_file(s: store::Store, key: string) -> string is
+    return s.st_root + "/buildcache/" + util::tail_after(key, ":")
+end
+
+;; Replays a cached layer. Returns false on a miss.
+fn cache_hit(s: store::Store, key: string, work: string) -> [string] is
+    let rec: [string] = util::lines(util::read(cache_file(s, key)))
+    if array_len(rec) != 4 is return [] end
+    if !util::is_file(store::blob_path(s, rec[0])) is return [] end
+    if !image::unpack_into(store::blob_path(s, rec[0]), work) is return [] end
+    return rec
+end
+
+fn run_layer(s: store::Store, st: BuildState, instr: string, rest: string) -> BuildState is
+    let extra: string = if instr == "RUN" then "" else sources_hash(st, rest) end
+    let key: string = hash_text(st, st.bs_key + "\n" + instr + " " + rest + "\n" + extra + "\n" + util::join(st.bs_args, "\n"))
+    if st.bs_cache is
+        let rec: [string] = cache_hit(s, key, st.bs_work)
+        if array_len(rec) == 4 is
+            let mut hit: BuildState = st
+            hit.bs_key = key
+            hit.bs_digests = array_push(st.bs_digests, rec[0])
+            hit.bs_sizes = array_push(st.bs_sizes, util::atoi(rec[1]))
+            hit.bs_types = array_push(st.bs_types, rec[2])
+            let mut cfg: image::ImageConfig = hit.bs_cfg
+            cfg.ic_diff_ids = array_push(st.bs_cfg.ic_diff_ids, rec[3])
+            cfg.ic_history = array_push(st.bs_cfg.ic_history, instr + " " + rest)
+            hit.bs_cfg = cfg
+            hit.bs_layers = st.bs_layers + 1
+            util::eprint("build: cached  " + instr + " " + rest)
+            return hit
+        end
+    end
+    let before: string = st.bs_tmp + "/before.txt"
+    let after: string = st.bs_tmp + "/after.txt"
+    snapshot(st.bs_work, before)
+    let layers_before: int = st.bs_layers
+    let mut r: BuildState = st
+    if instr == "RUN" is r = do_run(s, st, rest) else is r = do_copy(st, rest, instr == "ADD") end
+    if !r.bs_ok is return r end
+    snapshot(r.bs_work, after)
+    let mut done: BuildState = commit_layer(s, r, before, after, instr + " " + rest)
+    done.bs_key = key
+    let n: int = array_len(done.bs_digests)
+    if done.bs_ok && done.bs_layers > layers_before is
+        let ids: [string] = done.bs_cfg.ic_diff_ids
+        util::write_file(cache_file(s, key), done.bs_digests[n - 1] + "\n" + to_string(done.bs_sizes[n - 1]) + "\n" + done.bs_types[n - 1] + "\n" + ids[array_len(ids) - 1] + "\n")
+    end
+    return done
+end
+
+;; The context without what .dockerignore excludes.
+fn filtered_context(st: BuildState, ctx: string) -> string is
+    let ignore: string = ctx + "/.dockerignore"
+    if !util::is_file(ignore) is return ctx end
+    let mut ex: string = ""
+    for line in util::lines(util::read(ignore)) is
+        if string_starts_with(line, "!") is
+            util::eprint("build: .dockerignore exceptions (!pattern) are not supported")
+            return ""
+        end
+        if !string_starts_with(line, "#") is
+            let mut pat: string = line
+            if string_starts_with(pat, "/") is pat = string_slice(pat, 1, string_len(pat)) end
+            if string_starts_with(pat, "**/") is
+                ex = ex + " --exclude=" + util::sq(string_slice(pat, 3, string_len(pat)))
+            else is
+                ex = ex + " --exclude=" + util::sq("./" + pat)
+            end
+        end
+    end
+    let out: string = st.bs_tmp + "/context"
+    util::mkdir_p(out)
+    if util::quiet("tar -C " + util::sq(ctx) + " --anchored" + ex + " -cf - . | tar -C " + util::sq(out) + " -xf -") != 0 is return "" end
+    return out
 end
 
 fn apply(s: store::Store, st_in: BuildState, line: string) -> BuildState is
@@ -434,25 +549,51 @@ fn apply(s: store::Store, st_in: BuildState, line: string) -> BuildState is
         return st
     end
     if instr == "MAINTAINER" || instr == "SHELL" || instr == "HEALTHCHECK" || instr == "ONBUILD" is return st end
-    if instr == "FROM" is return fail(st, "multi-stage builds are not supported (second FROM)") end
-    if instr == "COPY" || instr == "ADD" || instr == "RUN" is
-        let before: string = st.bs_tmp + "/before.txt"
-        let after: string = st.bs_tmp + "/after.txt"
-        snapshot(st.bs_work, before)
-        let mut r: BuildState = st
-        if instr == "RUN" is r = do_run(s, st, rest) else is r = do_copy(st, rest, instr == "ADD") end
-        if !r.bs_ok is return r end
-        snapshot(r.bs_work, after)
-        return commit_layer(s, r, before, after, instr + " " + rest)
-    end
+    if instr == "COPY" || instr == "ADD" || instr == "RUN" is return run_layer(s, st, instr, rest) end
     return fail(st, "unknown instruction: " + instr)
+end
+
+;; Starts a stage from `FROM <image|stage|scratch> [AS name]` in a fresh root.
+fn begin_stage(s: store::Store, st_in: BuildState, line: string, index: int) -> BuildState is
+    let mut st: BuildState = st_in
+    let words: [string] = util::lines(string_replace(substitute(arguments_of(line), st.bs_args), " ", "\n"))
+    let base_name: string = if array_len(words) > 0 then words[0] else "" end
+    st.bs_work = st.bs_tmp + "/rootfs-" + to_string(index)
+    st.bs_cfg = image::new_config_impl()
+    st.bs_digests = []
+    st.bs_sizes = []
+    st.bs_types = []
+    st.bs_layers = 0
+    st.bs_user = ""
+    util::mkdir_p(st.bs_work)
+    if base_name == "scratch" is
+        st.bs_key = hash_text(st, "scratch")
+        return st
+    end
+    let prev: string = lookup(st.bs_stages, base_name)
+    if prev != "" is return fail(st, "FROM <earlier stage> is not supported; use COPY --from=" + base_name) end
+    let mut base_id: string = image::resolve_impl(s, base_name)
+    if base_id == "" is base_id = registry::pull(s, base_name) end
+    if base_id == "" is return fail(st, "cannot find or pull the base image " + base_name) end
+    let manifest: string = util::read(s.st_root + "/images/" + base_id + "/manifest.json")
+    for layer in jx::items(jx::field(manifest, "layers")) is
+        let d: string = jx::field_str(layer, "digest")
+        if !image::unpack_into(store::blob_path(s, d), st.bs_work) is return fail(st, "cannot unpack the base image") end
+        st.bs_digests = array_push(st.bs_digests, d)
+        st.bs_sizes = array_push(st.bs_sizes, jx::field_int(layer, "size", 0))
+        st.bs_types = array_push(st.bs_types, util::or_default(jx::field_str(layer, "mediaType"), "application/vnd.oci.image.layer.v1.tar+gzip"))
+    end
+    st.bs_cfg = image::config_of(s, base_id)
+    st.bs_user = st.bs_cfg.ic_user
+    st.bs_key = hash_text(st, base_id)
+    return st
 end
 
 ;; ── Entry point ──────────────────────────────────────────────────────────────
 
 fn empty_state(s: store::Store, ctx: string, net: string, build_args: [string]) -> BuildState is
     let tmp: string = store::scratch(s, "build")
-    return BuildState { bs_cfg: image::new_config(), bs_work: tmp + "/rootfs", bs_tmp: tmp, bs_ctx: ctx, bs_net: net, bs_args: build_args, bs_digests: [], bs_sizes: [], bs_types: [], bs_layers: 0, bs_user: "", bs_ok: true, bs_error: "" }
+    return BuildState { bs_cfg: image::new_config_impl(), bs_work: tmp + "/rootfs", bs_tmp: tmp, bs_ctx: ctx, bs_net: net, bs_args: build_args, bs_digests: [], bs_sizes: [], bs_types: [], bs_layers: 0, bs_user: "", bs_ok: true, bs_error: "", bs_stages: [], bs_key: "", bs_cache: true }
 end
 
 ;; Builds an image from `containerfile` (path; default <context>/Containerfile or Dockerfile).
@@ -481,39 +622,31 @@ pub fn build_image(s: store::Store, context_dir: string, containerfile: string, 
         util::eprint("build: the first instruction must be FROM")
         return ""
     end
-    let mut st: BuildState = empty_state(s, context_dir, util::or_default(net, "host"), build_args)
-    util::mkdir_p(st.bs_work)
-    let from_args: string = substitute(arguments_of(lines[0]), build_args)
-    let base_name: string = util::head_before(from_args, " ")
-    if base_name != "scratch" is
-        let mut base_id: string = image::resolve(s, base_name)
-        if base_id == "" is base_id = registry::pull(s, base_name) end
-        if base_id == "" is
-            util::eprint("build: cannot find or pull the base image " + base_name)
-            util::rm_rf(st.bs_tmp)
-            return ""
-        end
-        let manifest: string = util::read(s.st_root + "/images/" + base_id + "/manifest.json")
-        let layers: [string] = jx::items(jx::field(manifest, "layers"))
-        let mut i: int = 0
-        while i < array_len(layers) is
-            let d: string = jx::field_str(layers[i], "digest")
-            if !image::unpack_into(store::blob_path(s, d), st.bs_work) is
-                util::eprint("build: cannot unpack the base image")
-                util::rm_rf(st.bs_tmp)
-                return ""
-            end
-            st.bs_digests = array_push(st.bs_digests, d)
-            st.bs_sizes = array_push(st.bs_sizes, jx::field_int(layers[i], "size", 0))
-            st.bs_types = array_push(st.bs_types, util::or_default(jx::field_str(layers[i], "mediaType"), "application/vnd.oci.image.layer.v1.tar+gzip"))
-            i += 1
-        end
-        st.bs_cfg = image::config_of(s, base_id)
-        st.bs_user = st.bs_cfg.ic_user
+    let no_cache: bool = util::has(build_args, "CONTAINER_NO_CACHE=1")
+    let mut st: BuildState = empty_state(s, context_dir, util::or_default(net, "host"), util::without(build_args, "CONTAINER_NO_CACHE=1"))
+    st.bs_cache = !no_cache
+    util::mkdir_p(st.bs_tmp)
+    st.bs_ctx = filtered_context(st, context_dir)
+    if st.bs_ctx == "" is
+        util::rm_rf(st.bs_tmp)
+        return ""
     end
-    let mut n: int = 1
+    let mut n: int = 0
+    let mut stage: int = 0
+    let mut stage_name: string = ""
     while n < array_len(lines) && st.bs_ok is
-        st = apply(s, st, lines[n])
+        if instruction_of(lines[n]) == "FROM" is
+            if stage > 0 is
+                st.bs_stages = array_push(st.bs_stages, to_string(stage - 1) + "=" + st.bs_work)
+                if stage_name != "" is st.bs_stages = array_push(st.bs_stages, stage_name + "=" + st.bs_work) end
+            end
+            let words: [string] = util::lines(string_replace(arguments_of(lines[n]), " ", "\n"))
+            stage_name = if array_len(words) == 3 && string_upper(words[1]) == "AS" then words[2] else "" end
+            st = begin_stage(s, st, lines[n], stage)
+            stage += 1
+        else is
+            st = apply(s, st, lines[n])
+        end
         n += 1
     end
     if !st.bs_ok is
@@ -527,7 +660,7 @@ pub fn build_image(s: store::Store, context_dir: string, containerfile: string, 
     let cfg_text: string = image::config_to_json(st.bs_cfg)
     let cfg_digest: string = image::put_text_blob(s, cfg_text)
     let manifest_out: string = image::build_manifest(cfg_digest, string_len(cfg_text), st.bs_digests, st.bs_sizes, st.bs_types)
-    let names: [string] = if tag == "" then [] else [reference::canonical(r)]
+    let names: [string] = if tag == "" then [] else [reference::full_name(r)]
     let id: string = image::install(s, manifest_out, names)
     util::rm_rf(st.bs_tmp)
     return id
