@@ -35,9 +35,11 @@ Add it to a project with `bit install container`, or in `Bit.hk`:
 
 ## Requirements
 
+H# edition 2027. To build: `g++` and libseccomp headers plus static library (`apt install libseccomp-dev`).
+
 Linux, plus these tools (the library only uses standard util-linux / coreutils programs):
 
-| required | `unshare nsenter pivot_root mount umount setpriv tar gzip curl sha256sum find sort comm cut mkfifo cp ps` |
+| required | `unshare nsenter pivot_root mount umount tar gzip curl sha256sum find sort comm cut mkfifo cp ps` |
 |---|---|
 | optional | `ip` + `iptables` (bridge networking), `setfattr` (overlay driver), `zstd` / `xz` / `bzip2` (compressed layers) |
 
@@ -53,7 +55,7 @@ Pulling, building without `RUN`, listing and the OCI layout import/export work w
 | **Store** | A directory (`/var/lib/container`, or `~/.local/share/container` for users) holding blobs, layers, images and containers. |
 | **Driver** | `overlay` (layers stay separate, containers get an overlayfs mount) or `vfs` (each layer is a full copy; works everywhere). Chosen automatically, remembered in `store.json`. |
 | **Options** | A flat `key=value` list describing a container. Single keys replace, `add_option` keys repeat. |
-| **Container** | A directory `<store>/containers/<id>/` with `config.json` (OCI runtime spec), generated `init.sh` / `supervise.sh`, `console.log`, `pid`, `exit`. |
+| **Container** | A directory `<store>/containers/<id>/` with `config.json` (OCI runtime spec), generated `stage.sh` / `supervise.sh`, `seccomp.rules`, `console.log`, `pid`, `exit`. |
 
 ## API
 
@@ -101,12 +103,11 @@ Not supported: multi-stage builds and `COPY --from`, `ADD` of URLs, `.dockerigno
 
 ## How the native runtime isolates a container
 
-`unshare` creates mount, UTS, IPC, PID (and network / user) namespaces. A generated init script
-assembles the root filesystem (overlay mount or private copy), mounts `/proc`, `/sys`, a tmpfs
-`/dev` with the standard device nodes, applies volumes, masks sensitive `/proc` paths, then
-`pivot_root`s into it and detaches the old root. PID 1 of the container is the command itself,
-started through `setpriv` with the configured uid/gid, a reduced bounding set (Docker's default
-capability set unless changed) and `no_new_privs`. A supervisor records the pid and exit code.
+`unshare` creates mount, UTS, IPC, PID (and network / user) namespaces and starts your program again as
+`__ctr-init` (an `#[init]` hook in the library). That PID 1 runs the generated `stage.sh`, which
+assembles the root filesystem, mounts `/proc`, `/sys`, `/dev`, tmpfs and volumes, masks sensitive
+paths and `pivot_root`s. It then drops capabilities and the user, sets `no_new_privs`, loads the
+seccomp filter with libseccomp and becomes the requested command. `exec` does the same after `setns`.
 Limits go into cgroup v2 (`cpu.max`, `memory.max`, `pids.max`) or the v1 equivalents.
 
 Every container directory is also an **OCI bundle** (`config.json` + `rootfs/` with the `vfs`
@@ -114,18 +115,25 @@ driver), so `container::container_bundle(s, id)` can be handed to `runc run -b` 
 
 ## Limits you should know about
 
-* It is a small runtime built from standard tools, **not a hardened sandbox**. There is no seccomp
-  profile, no AppArmor / SELinux handling and no user-namespace remapping by default. Do not use it
-  to run hostile code; run `runc` / `crun` on the generated bundle if you need that.
-* `exec` joins the container's namespaces and cgroup. Capabilities are dropped only when the image
-  contains `setpriv`; otherwise a warning is printed and the command keeps the host's capabilities.
-* No TTY / PTY allocation: interactive shells work when the calling terminal is inherited
-  (`attach=true`), but there is no `-t`.
-* Rootless mode (`user` namespace with `--map-root-user`) exists but has no overlay, cgroups or
-  bridge networking, and has seen little testing.
-* The store has no locking; do not run two writers on one store.
+* It is a small runtime, **not a hardened sandbox**: seccomp profiles are deny lists, there is no
+  AppArmor / SELinux handling and no user-namespace remapping by default. Do not use it to run
+  hostile code; run `runc` / `crun` on the generated bundle for that.
+* Custom seccomp JSON supports syscall names only (no argument filters).
+* Rootless mode (network `slirp`, cgroup v2 delegation) is experimental and untested.
+* Multi-stage builds support `COPY --from=<earlier stage>`, not `FROM <stage>` or `--target`.
+  `.dockerignore` does not support `!` exceptions.
+* Store locks cover container names, start, address allocation and hosts files; image pulls and
+  builds are not locked against a concurrent prune.
 * Layer extraction relies on GNU `tar`; image layers are trusted not to contain hostile symlink tricks.
 * Registry support covers Bearer and Basic auth (no credential helpers, no `docker-archive` import).
+
+## Options added for edition 2027
+
+`seccomp` (`default` | `strict` | `no-network` | `unconfined` | JSON file), `tmpfs` (repeat, `path[:size]`),
+`tty`, `group` and `alias` (name resolution between containers), `netns` (shared network namespace),
+network mode `slirp`. New calls: `container_exec_tty`, `container_name_taken`, `netns_remove`,
+`seccomp_names/denied/render/valid`, `lock_file` / `unlock_file`, `stdin_line` / `stdin_bytes`.
+Some module functions that collided with the flat API in edition 2027 are now named `*_impl`.
 
 ## Testing
 
