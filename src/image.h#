@@ -1,3 +1,5 @@
+using: 2027
+
 mod util
 mod jx
 mod digest
@@ -36,7 +38,7 @@ fn empty_obj() -> string is
     return "{" + "}"
 end
 
-pub fn new_config() -> ImageConfig is
+pub fn new_config_impl() -> ImageConfig is
     return ImageConfig { ic_arch: util::arch(), ic_os: "linux", ic_cmd: [], ic_entrypoint: [], ic_env: [], ic_workdir: "", ic_user: "", ic_labels: [], ic_ports: [], ic_volumes: [], ic_stopsignal: "", ic_diff_ids: [], ic_history: [], ic_created: "" }
 end
 
@@ -86,7 +88,7 @@ end
 
 pub fn config_from_json(text: string) -> ImageConfig is
     let cfg: string = jx::field(text, "config")
-    let mut c: ImageConfig = new_config()
+    let mut c: ImageConfig = new_config_impl()
     c.ic_arch = util::or_default(jx::field_str(text, "architecture"), c.ic_arch)
     c.ic_os = util::or_default(jx::field_str(text, "os"), "linux")
     c.ic_created = jx::field_str(text, "created")
@@ -320,7 +322,7 @@ pub fn tag_name(s: store::Store, id: string, name: string) is
 end
 
 ;; Resolves an ID (or unique ID prefix), name or digest reference to an image id; "" if unknown.
-pub fn resolve(s: store::Store, ref_text: string) -> string is
+pub fn resolve_impl(s: store::Store, ref_text: string) -> string is
     let t: string = string_trim(ref_text)
     if t == "" is return "" end
     let ids: [string] = image_ids(s)
@@ -339,7 +341,7 @@ pub fn resolve(s: store::Store, ref_text: string) -> string is
     end
     let r: reference::Reference = reference::parse(t)
     if !r.rf_ok is return "" end
-    let want: string = reference::canonical(r)
+    let want: string = reference::full_name(r)
     let mut j: int = 0
     while j < array_len(ids) is
         if util::has(names_of(s, ids[j]), want) is return ids[j] end
@@ -349,8 +351,8 @@ pub fn resolve(s: store::Store, ref_text: string) -> string is
     return ""
 end
 
-pub fn exists(s: store::Store, ref_text: string) -> bool is
-    return resolve(s, ref_text) != ""
+pub fn exists_impl(s: store::Store, ref_text: string) -> bool is
+    return resolve_impl(s, ref_text) != ""
 end
 
 pub fn config_of(s: store::Store, id: string) -> ImageConfig is
@@ -368,7 +370,7 @@ pub fn info(s: store::Store, id: string) -> ImageInfo is
     return ImageInfo { ii_id: id, ii_names: names_of(s, id), ii_created: jx::field_str(cfg, "created"), ii_size: jx::field_int(meta, "size", 0), ii_os: jx::field_str(cfg, "os"), ii_arch: jx::field_str(cfg, "architecture"), ii_layers: array_len(layer_chains(s, id)), ii_digest: util::read_trim(d + "/manifest.digest") }
 end
 
-pub fn list(s: store::Store) -> [ImageInfo] is
+pub fn list_impl(s: store::Store) -> [ImageInfo] is
     let mut out: [ImageInfo] = []
     let ids: [string] = image_ids(s)
     let mut i: int = 0
@@ -380,8 +382,8 @@ pub fn list(s: store::Store) -> [ImageInfo] is
 end
 
 ;; JSON description of an image (what `docker inspect` would show, trimmed).
-pub fn inspect(s: store::Store, ref_text: string) -> string is
-    let id: string = resolve(s, ref_text)
+pub fn inspect_impl(s: store::Store, ref_text: string) -> string is
+    let id: string = resolve_impl(s, ref_text)
     if id == "" is return "" end
     let i: ImageInfo = info(s, id)
     let d: string = record_dir(s, id)
@@ -389,11 +391,11 @@ pub fn inspect(s: store::Store, ref_text: string) -> string is
 end
 
 ;; Adds another name to an existing image.
-pub fn tag(s: store::Store, src: string, new_name: string) -> bool is
-    let id: string = resolve(s, src)
+pub fn tag_impl(s: store::Store, src: string, new_name: string) -> bool is
+    let id: string = resolve_impl(s, src)
     let r: reference::Reference = reference::parse(new_name)
     if id == "" || !r.rf_ok is return false end
-    tag_name(s, id, reference::canonical(r))
+    tag_name(s, id, reference::full_name(r))
     return true
 end
 
@@ -445,7 +447,7 @@ pub fn install(s: store::Store, manifest: string, names: [string]) -> string is
     let id: string = digest::hex_of(cfg_digest)
     let rec: string = record_dir(s, id)
     util::mkdir_p(rec)
-    let mdigest: string = digest::of_string(manifest)
+    let mdigest: string = digest::of_string_impl(manifest)
     util::write_file(rec + "/manifest.json", manifest)
     util::write_file(rec + "/manifest.digest", mdigest + "\n")
     util::write_file(rec + "/config.json", cfg)
@@ -464,7 +466,7 @@ end
 ;; ── Import / export ──────────────────────────────────────────────────────────
 
 pub fn put_blob(s: store::Store, src: string) -> string is
-    let d: string = digest::of_file(src)
+    let d: string = digest::of_file_impl(src)
     if d == "" is return "" end
     let dst: string = store::blob_path(s, d)
     if !util::exists(dst) is util::quiet("cp " + util::sq(src) + " " + util::sq(dst)) end
@@ -472,7 +474,7 @@ pub fn put_blob(s: store::Store, src: string) -> string is
 end
 
 pub fn put_text_blob(s: store::Store, text: string) -> string is
-    let d: string = digest::of_string(text)
+    let d: string = digest::of_string_impl(text)
     let dst: string = store::blob_path(s, d)
     if !util::exists(dst) is util::write_file(dst, text) end
     return d
@@ -500,14 +502,14 @@ pub fn import_rootfs(s: store::Store, tarball: string, name: string, base: Image
             util::eprint("import: " + r.rf_error)
             return ""
         end
-        names = [reference::canonical(r)]
+        names = [reference::full_name(r)]
     end
     return install(s, manifest, names)
 end
 
 ;; Writes an OCI image layout directory for an installed image.
 pub fn export_layout(s: store::Store, ref_text: string, dir: string) -> bool is
-    let id: string = resolve(s, ref_text)
+    let id: string = resolve_impl(s, ref_text)
     if id == "" is return false end
     let rec: string = record_dir(s, id)
     let manifest: string = util::read(rec + "/manifest.json")
@@ -564,7 +566,7 @@ pub fn import_layout(s: store::Store, dir: string, name: string) -> string is
         mdigest = pick
         manifest = util::read(blobs + digest::hex_of(pick))
     end
-    if digest::of_string(manifest) != mdigest is
+    if digest::of_string_impl(manifest) != mdigest is
         util::eprint("import: manifest digest mismatch")
         return ""
     end
@@ -589,7 +591,7 @@ pub fn import_layout(s: store::Store, dir: string, name: string) -> string is
     let chosen: string = util::or_default(name, ref_name)
     if chosen != "" is
         let r: reference::Reference = reference::parse(chosen)
-        if r.rf_ok is names = [reference::canonical(r)] end
+        if r.rf_ok is names = [reference::full_name(r)] end
     end
     return install(s, manifest, names)
 end
@@ -597,7 +599,7 @@ end
 ;; ── Removal and garbage collection ───────────────────────────────────────────
 
 ;; Deletes layers and blobs that no image refers to any more.
-pub fn gc(s: store::Store) is
+pub fn gc_impl(s: store::Store) is
     let ids: [string] = image_ids(s)
     let mut keep_layers: [string] = []
     let mut keep_blobs: [string] = []
@@ -636,13 +638,13 @@ end
 
 ;; Removes a name; deletes the image itself when it was the last one (or when `force`
 ;; is set / the reference was an id).  Refuses while containers still use the image.
-pub fn remove(s: store::Store, ref_text: string, force: bool) -> bool is
-    let id: string = resolve(s, ref_text)
+pub fn remove_impl(s: store::Store, ref_text: string, force: bool) -> bool is
+    let id: string = resolve_impl(s, ref_text)
     if id == "" is return false end
     let names: [string] = names_of(s, id)
     let r: reference::Reference = reference::parse(ref_text)
-    if r.rf_ok && !force && array_len(names) > 1 && util::has(names, reference::canonical(r)) is
-        util::write_file(record_dir(s, id) + "/names", util::join(util::without(names, reference::canonical(r)), "\n") + "\n")
+    if r.rf_ok && !force && array_len(names) > 1 && util::has(names, reference::full_name(r)) is
+        util::write_file(record_dir(s, id) + "/names", util::join(util::without(names, reference::full_name(r)), "\n") + "\n")
         return true
     end
     if array_len(used_by(s, id)) > 0 && !force is
@@ -650,6 +652,6 @@ pub fn remove(s: store::Store, ref_text: string, force: bool) -> bool is
         return false
     end
     util::rm_rf(record_dir(s, id))
-    gc(s)
+    gc_impl(s)
     return true
 end
